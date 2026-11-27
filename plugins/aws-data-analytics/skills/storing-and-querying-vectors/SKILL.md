@@ -55,7 +55,7 @@ aws s3vectors create-vector-bucket \
 **Constraints:**
 
 - You MUST explain encryption cannot be changed after creation
-- For SSE-KMS, KMS key policy MUST grant `kms:GenerateDataKey` and `kms:Decrypt` to the S3 Vectors service principal `indexing.s3vectors.amazonaws.com`. You MUST use full KMS key ARN (not alias). See `references/limits-and-patterns.md` for command example.
+- For SSE-KMS, the KMS key policy MUST grant `kms:Decrypt` to the S3 Vectors service principal `indexing.s3vectors.amazonaws.com` (used for background index maintenance), scoped with `aws:SourceArn` and `aws:SourceAccount` conditions. Application IAM principals need `kms:Decrypt` for vector operations and `kms:GenerateDataKey` to create the bucket. You MUST use full KMS key ARN (not alias). You MUST read `references/limits-and-patterns.md` and base the key policy on the statements there, not on memory.
 
 ### 3. Create a Vector Index
 
@@ -80,7 +80,20 @@ aws s3vectors create-index \
 
 Omit `--metadata-configuration` if no non-filterable keys are needed.
 
-Index names: 3-63 chars, lowercase, numbers, hyphens, dots. Unique within bucket. Filterable metadata: 2 KB limit. Total metadata (filterable + non-filterable combined): 40 KB. See `references/metadata-filtering.md`.
+Index names: 3-63 chars, lowercase, numbers, hyphens, dots. Unique within bucket.
+
+Metadata limits depend on the index mode (`ENHANCED` or `CLASSIC`). New indexes get the bucket's `defaultIndexMode`, which is `ENHANCED` for buckets created on or after September 30, 2026.
+
+| Per vector | `ENHANCED` | `CLASSIC` |
+|------------|------------|-----------|
+| Filterable metadata | 40 KB | 2 KB |
+| Total metadata (filterable + non-filterable) | 100 KB | 40 KB |
+
+**Constraints:**
+
+- You MUST read the mode from the API before applying a limit: `indexMode` from `aws s3vectors get-index`, or `defaultIndexMode` from `aws s3vectors get-vector-bucket` for an index not yet created. You MUST NOT infer it from the bucket's creation date alone. If the response has no mode field, the CLI or SDK predates index modes and drops the field: You MUST upgrade it (or use a current SDK) rather than assume a mode.
+- You MUST NOT tell the user to move fields to non-filterable keys because of the `CLASSIC` 2 KB limit on an `ENHANCED` index.
+- If a `CLASSIC` index needs the higher limits, You SHOULD suggest switching it with `aws s3vectors update-index-mode --index-mode ENHANCED` (confirm with user first). See `references/metadata-filtering.md`.
 
 ### 4. Generate Embeddings (if needed)
 
@@ -150,7 +163,7 @@ Example response body: `{"vectors": [{"key": "id1", "distance": 0.45, "metadata"
 |-------|-------|-----|
 | `DimensionMismatch` | Dims don't match index | Use matching model, or delete/recreate index (confirm with user -- destroys all vectors). |
 | `403 Forbidden` with `--filter` or `--return-metadata` | Missing `s3vectors:GetVectors` | Add `s3vectors:GetVectors` to IAM policy. |
-| Fewer results than `--top-k` | Few vectors match filter | Expected -- filtering is inline. Broaden filter. |
+| Fewer results than `--top-k` | Few vectors match filter, or a `CLASSIC` index (filters applied during the search) | Broaden filter. On a `CLASSIC` index, query with `--query-mode ENHANCED` or switch the index with `update-index-mode`. |
 | `429 TooManyRequestsException` | Exceeded per-index rate limits | Retry with backoff. Shard across indexes for sustained throughput. Search AWS docs for `"S3 Vectors limitations and restrictions"` for current limits. |
 | `AccessDeniedException` | Missing `s3vectors:*` IAM actions | S3 Vectors uses `s3vectors:*` namespace, not `s3:*`. Update IAM policy. |
 | `RequestTimeoutException` or service unavailable | Request timeout or region not supported | Retry request. For regional availability, search AWS docs for `"S3 Vectors limitations and restrictions"`. |

@@ -49,11 +49,52 @@ aws s3vectors create-vector-bucket \
   --encryption-configuration '{"sseType":"aws:kms","kmsKeyArn":"arn:aws:kms:<REGION>:<ACCOUNT>:key/<KEY_ID>"}'
 ```
 
-You MUST use the full KMS key ARN (not alias or key ID). The KMS key policy MUST grant
-`kms:GenerateDataKey` and `kms:Decrypt` to the S3 Vectors service principal `indexing.s3vectors.amazonaws.com`.
-Encryption cannot be changed after bucket or index creation.
+You MUST use the full KMS key ARN (not alias or key ID). Encryption cannot be changed after bucket or index creation.
 
-For full KMS policy examples, search AWS docs for `"S3 Vectors data encryption KMS"`.
+The KMS key policy MUST include two grants:
+
+- **S3 Vectors service principal** `indexing.s3vectors.amazonaws.com`: `kms:Decrypt` only, so the
+  service can maintain the index in the background. You MUST scope it with `aws:SourceArn` and
+  `aws:SourceAccount` to prevent confused-deputy access. You MUST NOT grant it `kms:GenerateDataKey`.
+- **Application IAM principals**: `kms:Decrypt` for PutVectors, GetVectors, QueryVectors,
+  DeleteVectors and ListVectors, and `kms:GenerateDataKey` to create the vector bucket, restricted
+  with `kms:ViaService`.
+
+Key policy statements (from the AWS docs example; replace `<REGION>`, `<ACCOUNT>` and the principal ARNs):
+
+```json
+[
+  {
+    "Sid": "AllowS3VectorsServicePrincipal",
+    "Effect": "Allow",
+    "Principal": { "Service": "indexing.s3vectors.amazonaws.com" },
+    "Action": "kms:Decrypt",
+    "Resource": "*",
+    "Condition": {
+      "ArnLike": { "aws:SourceArn": "arn:aws:s3vectors:<REGION>:<ACCOUNT>:bucket/*" },
+      "StringEquals": { "aws:SourceAccount": "<ACCOUNT>" },
+      "ForAnyValue:StringEquals": { "kms:EncryptionContextKeys": ["aws:s3vectors:arn", "aws:s3vectors:resource-id"] }
+    }
+  },
+  {
+    "Sid": "AllowApplicationAccess",
+    "Effect": "Allow",
+    "Principal": { "AWS": ["arn:aws:iam::<ACCOUNT>:role/<APPLICATION_ROLE>"] },
+    "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+    "Resource": "*",
+    "Condition": {
+      "StringEquals": { "kms:ViaService": "s3vectors.<REGION>.amazonaws.com" },
+      "ForAnyValue:StringEquals": { "kms:EncryptionContextKeys": ["aws:s3vectors:arn", "aws:s3vectors:resource-id"] }
+    }
+  }
+]
+```
+
+Add these to the key's existing policy; do not replace the policy, or the key administrators lose access.
+To scope the service principal to one bucket, use `bucket/<BUCKET_NAME>/*`. You MUST keep the
+trailing `/*`: the service calls KMS with the index ARN as the source, so the bare bucket ARN
+never matches and `CreateIndex` fails with "Insufficient access to perform asynchronous indexing". For the current policy
+example, search AWS docs for `"S3 Vectors data encryption KMS"`.
 
 ## Migration Pattern
 
